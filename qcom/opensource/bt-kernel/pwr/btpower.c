@@ -425,6 +425,45 @@ static struct {
 	int uwb_state[BT_POWER_SRC_SIZE];
 } power_src;
 
+/*
+ * BT_CMD_GETVAL_POWER_SRCS ABI of the 5.10 waipio btpower driver, which the
+ * stock vendor HAL (android.hardware.bluetooth@1.0-impl-qti.so) is built
+ * against: one int[32] in the old enum order (no ANT/WLAN_AON entries).
+ * Each slot names its index in the current power_src_pos enum.
+ */
+static const u8 legacy_power_src_map[] = {
+	BT_RESET_GPIO, BT_SW_CTRL_GPIO,
+	BT_VDD_AON_LDO, BT_VDD_DIG_LDO, BT_VDD_RFA1_LDO, BT_VDD_RFA2_LDO,
+	BT_VDD_ASD_LDO, BT_VDD_XTAL_LDO, BT_VDD_PA_LDO, BT_VDD_CORE_LDO,
+	BT_VDD_IO_LDO, BT_VDD_LDO, BT_VDD_RFA_0p8, BT_VDD_RFACMN,
+	BT_RESET_GPIO_CURRENT, BT_SW_CTRL_GPIO_CURRENT,
+	BT_VDD_AON_LDO_CURRENT, BT_VDD_DIG_LDO_CURRENT,
+	BT_VDD_RFA1_LDO_CURRENT, BT_VDD_RFA2_LDO_CURRENT,
+	BT_VDD_ASD_LDO_CURRENT, BT_VDD_XTAL_LDO_CURRENT,
+	BT_VDD_PA_LDO_CURRENT, BT_VDD_CORE_LDO_CURRENT,
+	BT_VDD_IO_LDO_CURRENT, BT_VDD_LDO_CURRENT,
+	BT_VDD_RFA_0p8_CURRENT, BT_VDD_RFACMN_CURRENT,
+	BT_VDD_IPA_2p2, BT_VDD_IPA_2p2_CURRENT,
+	BT_VDD_SMPS, BT_VDD_SMPS_CURRENT,
+};
+#define BT_LEGACY_POWER_SRC_SIZE ARRAY_SIZE(legacy_power_src_map)
+static int legacy_power_src[BT_LEGACY_POWER_SRC_SIZE];
+
+/* 5.10 kept GPIOs and BT regulators in a single array; merge them back. */
+static void btpower_fill_legacy_power_src(void)
+{
+	int i, idx;
+
+	BUILD_BUG_ON(BT_LEGACY_POWER_SRC_SIZE != 32);
+	for (i = 0; i < BT_LEGACY_POWER_SRC_SIZE; i++) {
+		idx = legacy_power_src_map[i];
+		if (power_src.bt_state[idx] != PWR_SRC_NOT_AVAILABLE)
+			legacy_power_src[i] = power_src.bt_state[idx];
+		else
+			legacy_power_src[i] = power_src.platform_state[idx];
+	}
+}
+
 struct Crash_struct {
 //	char SubSystem[10];
 	char PrimaryReason[50];
@@ -2976,7 +3015,13 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case BT_CMD_GETVAL_POWER_SRCS:
 		pr_info("BT_CMD_GETVAL_POWER_SRCS\n");
 		log_power_src_val();
-		if (copy_to_user((void __user *)arg, &power_src, sizeof(power_src))) {
+		btpower_fill_legacy_power_src();
+		/* The waipio vendor HAL passes a stack int[BT_LEGACY_POWER_SRC_SIZE];
+		 * copying the 3-array power_src (432 bytes) into it smashes the
+		 * HAL's stack and aborts it ("stack corruption detected").
+		 */
+		if (copy_to_user((void __user *)arg, legacy_power_src,
+				 sizeof(legacy_power_src))) {
 			pr_err("%s: copy to user failed\n", __func__);
 			ret = -EFAULT;
 		}
